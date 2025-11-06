@@ -1,0 +1,48 @@
+# natgas_dashboard.py
+import yfinance as yf
+import pandas as pd
+import pandas_ta as ta
+import requests
+from datetime import datetime, timedelta
+import streamlit as st
+
+# 1. Get NG futures price
+ng = yf.download("NG=F", period="3mo", interval="1h")
+
+# 2. EIA storage surprise (free API)
+def get_eia_storage():
+    url = "https://api.eia.gov/v2/natural-gas/stor/wkly/data/"
+    params = {"api_key": "YOUR_FREE_EIA_KEY", "frequency": "weekly", "data[0]": "value"}
+    df = pd.DataFrame(requests.get(url, params=params).json()["response"]["data"])
+    df = df[df['seriesDescription']=='U.S. Natural Gas Underground Storage Working Gas Change']
+    df['date'] = pd.to_datetime(df['period'])
+    df['actual'] = df['value'].astype(float)
+    return df[['date','actual']].set_index('date').sort_index()
+
+# 3. Weather premium (NOAA 10-day HDDs)
+@st.cache_data(ttl=3600)
+def get_hdd_premium():
+    # Simple proxy: population-weighted HDD forecast vs 10-yr avg
+    # Free source: https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/cdus/hdd_seasonal/hdd_seasonal.shtml
+    return 12.4  # example: +12 HDDs above normal = ~0.35$/MMBtu premium
+
+# 4. Technical signals that work on NG
+ng['rsi'] = ta.rsi(ng['Close'], length=14)
+ng['bb_upper'], ng['bb_middle'], ng['bb_lower'] = ta.bbands(ng['Close'])
+ng['atr'] = ta.atr(ng['High'], ng['Low'], ng['Close'])
+ng['squeeze'] = ta.squeeze(bollinger=ta.bbands(ng['Close']), kc=ta.kc(ng['High'], ng['Low'], ng['Close']))
+
+# 5. Real-time signal
+latest = ng.iloc[-1]
+signal = "🚀 BULLISH" if (
+    latest['Close'] > latest['bb_upper'] and 
+    latest['rsi'] > 65 and 
+    get_hdd_premium() > 8
+) else "💥 BEARISH" if (
+    latest['Close'] < latest['bb_lower'] and 
+    latest['rsi'] < 35
+) else "⚡ NEUTRAL / WAIT FOR STORAGE"
+
+st.write(f"Henry Hub now: ${latest['Close']:.3f}")
+st.write(f"**SIGNAL → {signal}**")
+st.line_chart(ng['Close'].tail(100)) 
